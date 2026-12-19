@@ -10,4 +10,5 @@ dependencies = [
     "pyarrow>=16.0",
     "scikit-learn>=1.10.0",
     "scipy>=1.13",
+    "torch>=2.16.0",
 ]

@@ -1,0 +1,21 @@
+# Python & environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.vscode/
+
+# Raw data & intermediate parquet snapshots
+data/
+*.parquet
+
+# Trained models, training logs & submissions
+artifacts/
+catboost_info/
+*.cbm
+lgbm_ranker.txt
+answer.csv
+answer_extra.csv
+eda_plots/
