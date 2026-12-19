@@ -1,0 +1,13 @@
+[project]
+name = "avito-i2i-recsys"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "catboost>=1.2.7",
+    "lightgbm>=4.7.0",
+    "numpy>=1.26",
+    "polars>=1.0",
+    "pyarrow>=16.0",
+    "scikit-learn>=1.10.0",
+    "scipy>=1.13",
+]
