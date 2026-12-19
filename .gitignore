@@ -16,6 +16,5 @@ artifacts/
 catboost_info/
 *.cbm
 lgbm_ranker.txt
-answer.csv
 answer_extra.csv
 eda_plots/

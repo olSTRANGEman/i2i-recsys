@@ -33,7 +33,6 @@ from stage1_candidates import (
 from train_catboost import run_train_catboost
 from train_lgbm import run_train_lgbm
 
-# ==================== НАСТРОЙКИ ОРКЕСТРАТОРА ====================
 RUN_STAGE1 = True             # 1. Генерация train_candidates.parquet (stage1_candidates.py)
 RUN_TRAIN_CATBOOST = True     # 2. Обучение CatBoostRanker + валидация (train_catboost.py)
 RUN_TRAIN_LGBM = True         # 2б. Обучение LightGBM LambdaRank + бленд (train_lgbm.py)
