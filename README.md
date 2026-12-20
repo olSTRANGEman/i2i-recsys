@@ -124,10 +124,10 @@ uv run python online_pipeline.py
    - Пересчёт i2i-таблиц (`RP3β`, `EASE^R`, `Session`, `ConvGraph`, топ-150 соседей на `item_id`) и 16D `SVD`-векторов.
    - Расчёт оконных статистик объявлений (`24ч / 3д / 28д`, `item_first_age_h`, `group_cr28`) и периодическое дообучение `CatBoost + LightGBM`.
    - Заливка индексов соседей и метаданных объявлений в быстрый KV / Feature Store (Redis / Aerospike / ScyllaDB).
-2. **Nearline (потоково из Kafka):**
+2. **Nearline**
    - Обновление коротких окон (`6ч`), `item_last_age_h` / `item_last_msg_age_h` и статуса активности объявления (снятые объявления сразу фильтруются).
    - Обновление истории пользователя (`user_item_hist`, `user_messaged`) — как только пользователь написал продавцу, `item_id` мгновенно попадает в `blocked`.
-3. **Online (`OnlineRankerService`, CPU, без GPU/PyTorch):**
+3. **Online (`OnlineRankerService`):**
    - На входе `(user_id, anchor_item_id)` → запрос к KV-стору за `user_hist` (и доп. якорями), предрасчитанными соседями из графов и статистиками объявлений.
    - Фильтрация по активности, совпадению `(microcat_id, region_id)`, `cid != anchor_item_id`, `cid not in user_messaged` → отбор до `K=100` кандидатов.
    - Pure-NumPy сборка матрицы `100 × 110` (`build_single_request_matrix`) → параллельный инференс `CatBoost + LightGBM` (~1.7 мс) → z-score бленд → выдача топ-10.
