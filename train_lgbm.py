@@ -36,6 +36,8 @@ from train_catboost import (
 
 # ==================== НАСТРОЙКИ LIGHTGBM ====================
 RETRAIN_FULL_FOR_PROD = True
+TUNE_ENSEMBLE_WEIGHT = False  # False — не перезаписывать ensemble_config.json, оставить константный вес
+FIXED_CB_WEIGHT = 0.30
 LGB_NUM_BOOST_ROUND = 2500
 LGB_EARLY_STOPPING = 120
 LGB_NUM_THREADS = 8
@@ -207,9 +209,16 @@ def run_train_lgbm():
         if ndcg_all > best_ndcg:
             best_ndcg, best_w = ndcg_all, w
 
-    with open(ENSEMBLE_CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump({"cb_weight": best_w, "val_ndcg10": round(best_ndcg, 5)}, f, indent=2)
-    print(f"Лучший вес cb_weight={best_w:.2f} (NDCG@10={best_ndcg:.5f}) сохранён в {ENSEMBLE_CONFIG_PATH}", flush=True)
+    if TUNE_ENSEMBLE_WEIGHT:
+        with open(ENSEMBLE_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"cb_weight": best_w, "val_ndcg10": round(best_ndcg, 5)}, f, indent=2)
+        print(f"Лучший вес cb_weight={best_w:.2f} (NDCG@10={best_ndcg:.5f}) сохранён в {ENSEMBLE_CONFIG_PATH}", flush=True)
+    else:
+        print(
+            f"Подбор веса отключён (TUNE_ENSEMBLE_WEIGHT=False): {ENSEMBLE_CONFIG_PATH} не изменён "
+            f"(const cb_weight={FIXED_CB_WEIGHT:.2f}; лучший на val: {best_w:.2f} -> {best_ndcg:.5f})",
+            flush=True,
+        )
 
     if RETRAIN_FULL_FOR_PROD:
         print(f"\nДообучение LightGBM на всех окнах ({best_it} итераций) для прода...", flush=True)
