@@ -67,7 +67,14 @@ LGB_PARAMS = {
 
 
 def _build_lgb_dataset(cands_path, reqs_meta, cutoffs, subsample_neg=False, time_decay=None, ref_ds=None, label="train"):
-    """Собирает LightGBM Dataset через общий загрузчик (free_raw_data=True освобождает RAM сразу после биннинга)."""
+    """Собирает LightGBM Dataset через общий загрузчик load_cutoffs_matrix() (с free_raw_data=True).
+
+    Ожидает:
+        cands_path, reqs_meta, cutoffs, subsample_neg, time_decay: параметры выборки;
+        ref_ds (lgb.Dataset | None): обучающий датасет-эталон бинов для val_ds.
+    Возвращает:
+        tuple(dataset, n_rows, n_groups, total_pos).
+    """
     X, y, _, g_sizes, w, total_pos = load_cutoffs_matrix(
         cands_path, reqs_meta, cutoffs, pos_only=True, subsample_neg=subsample_neg, time_decay=time_decay, label=label
     )
@@ -86,7 +93,15 @@ def _build_lgb_dataset(cands_path, reqs_meta, cutoffs, subsample_neg=False, time
 
 
 def _eval_ensemble_streaming(lgb_model, cb_model, cands_path, reqs_meta, cutoff_val, targets_path):
-    """Стримингово оценивает LightGBM, CatBoost и сетку весов z-score бленда на валидационном окне."""
+    """Стримингово сравнивает LightGBM, CatBoost и сетку весов z-score бленда на полном валидационном окне.
+
+    Ожидает:
+        lgb_model: обученный lgb.Booster;
+        cb_model: валидационный CatBoostRanker (catboost_val.cbm) или None;
+        cands_path, reqs_meta, cutoff_val, targets_path: данные валидационного окна.
+    Возвращает:
+        dict: {cb_weight: (ndcg_all, hit_pool_rate, ndcg_in_pool)}.
+    """
     df = prepare_window_df(cands_path, cutoff_val, pos_only=False)
     if df is None:
         return {}
@@ -139,6 +154,8 @@ def _eval_ensemble_streaming(lgb_model, cb_model, cands_path, reqs_meta, cutoff_
 
 
 def run_train_lgbm():
+    """Обучает LightGBM LambdaRank, честно подбирает cb_weight по catboost_val.cbm (пишет ensemble_config.json)
+    и при RETRAIN_FULL_FOR_PROD=True дообучает финальный lgbm_ranker.txt на всех окнах."""
     np.random.seed(SEED)
     print(f"\n--- 2b. Обучение LightGBM LambdaRank ({len(FEATURE_COLS)} фичей) ---", flush=True)
     reqs_meta = pd.read_parquet("train_requests.parquet")

@@ -170,7 +170,16 @@ CAND_SCHEMA_PROD = pa.schema(BASE_CAND_FIELDS)
 
 
 def load_catalog_lookup(catalog_path):
-    """Загружает каталог и строит компактные массивы item_id, group_id, location_id."""
+    """Загружает активный каталог и строит компактные отсортированные массивы для быстрого поиска.
+
+    Ожидает:
+        catalog_path (str): путь к catalog.parquet (item_id, microcat_id, region_id, location_id).
+    Возвращает:
+        tuple(cat_item_ids, cat_group_ids, cat_loc_ids):
+        - cat_item_ids (int64[]): отсортированные по возрастанию id активных объявлений;
+        - cat_group_ids (int32[]): номер группы (microcat_id, region_id) для каждой позиции;
+        - cat_loc_ids (int32[]): location_id (-1, если пропуск).
+    """
     cat = (
         pd.read_parquet(catalog_path, columns=["item_id", "microcat_id", "region_id", "location_id"])
         .dropna(subset=["item_id", "microcat_id", "region_id"])
@@ -192,6 +201,14 @@ def load_catalog_lookup(catalog_path):
 
 
 def map_items_to_catalog(item_ids, cat_item_ids):
+    """Бинарным поиском сопоставляет массив item_id с отсортированным каталогом.
+
+    Ожидает:
+        item_ids (int64[]): проверяемые идентификаторы объявлений;
+        cat_item_ids (int64[]): отсортированный массив из load_catalog_lookup().
+    Возвращает:
+        tuple(pos, valid): индексы в cat_item_ids и булеву маску активных объявлений.
+    """
     pos = np.searchsorted(cat_item_ids, item_ids)
     valid = pos < len(cat_item_ids)
     valid[valid] &= cat_item_ids[pos[valid]] == item_ids[valid]
@@ -199,6 +216,13 @@ def map_items_to_catalog(item_ids, cat_item_ids):
 
 
 def encode_event_weights(et_col):
+    """Кодирует строковый столбец event_type в числовые веса (view=1, favorite=3, msg=5).
+
+    Ожидает:
+        et_col (pa.Array): колонка event_type из parquet-батча.
+    Возвращает:
+        np.ndarray[int8]: массив весов той же длины (0 для неизвестных типов событий).
+    """
     w = np.zeros(len(et_col), dtype=np.int8)
     for name, weight in EVENT_WEIGHTS.items():
         mask = pc.equal(et_col, name).to_numpy(zero_copy_only=False)
@@ -208,6 +232,14 @@ def encode_event_weights(et_col):
 
 
 def get_max_history_time(history_path, pq_batch_size):
+    """Потоково находит максимальное время event_time_offset_us в history.parquet.
+
+    Ожидает:
+        history_path (str): путь к history.parquet;
+        pq_batch_size (int): размер батча чтения PyArrow.
+    Возвращает:
+        int: максимальная временная метка в микросекундах (точка отсчёта t_max).
+    """
     pf = pq.ParquetFile(history_path)
     max_time = None
     for batch in pf.iter_batches(batch_size=pq_batch_size, columns=["event_time_offset_us"]):
@@ -222,7 +254,20 @@ def get_max_history_time(history_path, pq_batch_size):
 def build_window_requests_and_future(
     history_path, cat_item_ids, cat_group_ids, cutoff, future_end, pq_batch_size, tag
 ):
-    """Запросы из (cutoff - 6ч, cutoff] с дедупликацией по (user_id, anchor_item_id) и ответы из (cutoff, future_end]."""
+    """Формирует запросы и отложенные таргеты для одного временного окна без утечки будущего.
+
+    Ожидает:
+        history_path (str): путь к history.parquet;
+        cat_item_ids, cat_group_ids: массивы из load_catalog_lookup();
+        cutoff (int): граница отсечки (запросы берутся из (cutoff - 6ч, cutoff]);
+        future_end (int): конец будущего окна (таргеты first_text_message из (cutoff, future_end]);
+        pq_batch_size (int): размер батча чтения;
+        tag (str): префикс request_id и логов (например, 'tr_s1').
+    Возвращает:
+        tuple(requests_df, future_df):
+        - requests_df: DataFrame [cutoff_us, request_id, user_id, anchor_item_id, group_id, anchor_time_us];
+        - future_df: DataFrame [request_id, user_id, item_id] (только та же группа и item != anchor).
+    """
     pf = pq.ParquetFile(history_path)
     win_start = cutoff - REQ_WIN_US
     cols = ["user_id", "item_id", "event_type", "event_time_offset_us"]
@@ -326,6 +371,20 @@ def stream_filtered_history(
     cutoff=None,
     track_users=None,
 ):
+    """Потоково читает только нужные группы из history.parquet и сортирует события по group_id.
+
+    Ожидает:
+        history_path (str): путь к history.parquet;
+        cat_item_ids, cat_group_ids: массивы из load_catalog_lookup();
+        needed_groups (int32[]): уникальные group_id, для которых есть запросы;
+        pq_batch_size (int): размер батча чтения;
+        ref_time (int): опорное время для расчёта возраста события age в секундах;
+        cutoff (int | None): верхняя граница времени (None — вся доступная история для прода);
+        track_users (int64[] | None): юзеры, чьи прошлые first_text_message нужно собрать отдельно.
+    Возвращает:
+        tuple(su, sp, sg, sw, sa, (tm_u, tm_it)): отсортированные по sg массивы user_id,
+        позиций в каталоге, group_id, весов событий, возрастов (сек.) и пар уже написанных объявлений.
+    """
     pf = pq.ParquetFile(history_path)
     cols = ["user_id", "item_id", "event_type", "event_time_offset_us"]
 
@@ -417,7 +476,15 @@ def stream_filtered_history(
 
 
 def _dedup_max_by_key(keys, u_codes, it_codes, w_dec):
-    """Оставляет максимальный вес w_dec на каждую уникальную пару (user, item)."""
+    """Оставляет максимальный затухающий вес w_dec на каждую уникальную пару (user, item).
+
+    Ожидает:
+        keys (int64[]): составной ключ u_code * n_i + it_code;
+        u_codes, it_codes (int32[]): локальные коды юзера и объявления;
+        w_dec (float32[]): веса событий с временным затуханием.
+    Возвращает:
+        tuple(u_dedup, it_dedup, max_w_dec): дедуплицированные пары и максимальный вес.
+    """
     if len(keys) == 0:
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float32)
     order = np.argsort(keys)
@@ -435,6 +502,15 @@ def _dedup_max_by_key(keys, u_codes, it_codes, w_dec):
 
 
 def dedup_group_interactions(u_raw, pos_raw, w_raw, age_raw):
+    """Кодирует юзеров и объявления внутри группы, считает временное затухание и дедуплицирует пары.
+
+    Ожидает:
+        u_raw (int64[]), pos_raw (int32[]), w_raw (int8[]), age_raw (int32[]): сырые события группы.
+    Возвращает:
+        Коды событий (u_codes, it_codes), дедуплицированные все пары (u_dedup, it_dedup, max_w_dec),
+        только сильные пары fav/msg (u_s_dedup, it_s_dedup, w_s_dec), степени юзеров user_deg
+        и словари обратного отображения (u_uniques, it_uniques).
+    """
     u_codes, u_uniques = pd.factorize(u_raw, sort=False)
     it_codes, it_uniques = pd.factorize(pos_raw, sort=False)
     n_u, n_i = len(u_uniques), len(it_uniques)
@@ -457,6 +533,17 @@ def dedup_group_interactions(u_raw, pos_raw, w_raw, age_raw):
 
 
 def compute_item_window_stats(it_codes, w_raw, age_raw, u_codes, user_deg, max_user_items, n_i):
+    """Считает оконные счётчики событий (6ч/24ч/3д/28д) и возрастные метрики по каждому объявлению группы.
+
+    Ожидает:
+        it_codes, w_raw, age_raw, u_codes: события группы;
+        user_deg (int[]): число уникальных объявлений у юзера (для фильтрации ботов);
+        max_user_items (int): порог фильтрации гиперактивных юзеров;
+        n_i (int): число уникальных объявлений в группе.
+    Возвращает:
+        tuple(stats, item_last_age_h, item_first_age_h, item_last_msg_age_h, smart_pop, pop_28d):
+        stats имеет форму (n_i, 12) в порядке (v/f/m) × (6ч/24ч/3д/28д).
+    """
     stats = np.zeros((n_i, 12), dtype=np.float32)
     last_age_s = np.full(n_i, INF_AGE_S, dtype=np.int32)
     first_age_s = np.full(n_i, -1, dtype=np.int32)
@@ -500,6 +587,16 @@ def compute_item_window_stats(it_codes, w_raw, age_raw, u_codes, user_deg, max_u
 
 
 def build_group_csr_with_stats(u_dedup, it_dedup, max_w_dec, full_user_deg, n_i, max_user_items):
+    """Строит разреженную матрицу взаимодействий (users × items) группы и её транспонированную версию.
+
+    Ожидает:
+        u_dedup, it_dedup, max_w_dec: дедуплицированные пары и веса с затуханием;
+        full_user_deg (int[]): степени юзеров;
+        n_i (int): число объявлений в группе;
+        max_user_items (int): потолок активности юзера.
+    Возвращает:
+        tuple(mat_csr, mat_T_csr, item_norm, item_deg): CSR-матрицы, L2-нормы и степени объявлений.
+    """
     empty_norm = np.zeros(n_i, dtype=np.float32)
     empty_deg = np.zeros(n_i, dtype=np.int32)
     if len(u_dedup) == 0:
@@ -541,6 +638,18 @@ def query_anchor_cache(
     top_n,
     compute_extra=True,
 ):
+    """Батчево считает топ-N ближайших объявлений (Item-kNN cosine, shrunk cosine и RP3beta) для списка якорей.
+
+    Ожидает:
+        anc_ids (list[int]): глобальные item_id нужных якорей в группе;
+        mat_csr, mat_T_csr: CSR-матрицы из build_group_csr_with_stats();
+        item_norm, item_deg: L2-нормы и степени объявлений;
+        item_id_by_local, item_local_map: маппинг локальный индекс ↔ глобальный item_id;
+        batch_size (int), top_n (int): размер батча умножения и число хранимых соседей;
+        compute_extra (bool): считать ли дополнительно cosine и shrunk cosine.
+    Возвращает:
+        dict: {anchor_item_id: (top_ids, top_cos, top_shr, top_rp3)} (или (top_ids, top_rp3) при compute_extra=False).
+    """
     cache = {}
     if mat_csr is None or not anc_ids:
         return cache
@@ -618,7 +727,18 @@ def build_ease_for_group(
     max_user_items,
     top_n=PER_ANCHOR_TOP,
 ):
-    """Строит EASE^R внутри группы на топ-EASE_MAX_ITEMS объявлениях (якоря + свежая активность)."""
+    """Строит линейный автоэнкодер EASE^R внутри группы на топ-EASE_MAX_ITEMS активных объявлениях.
+
+    Ожидает:
+        u_dedup, it_dedup, max_w_dec, full_user_deg: взаимодействия группы;
+        item_deg_knn (int32[]), item_priority (float32[]): степень и свежая активность (sort_score);
+        item_id_by_local, item_local_map: маппинги индексов;
+        anchor_list (list[int]): нужные якоря (добавляются в матрицу приоритетно);
+        max_user_items (int), top_n (int): лимит активности юзера и размер топ-выдачи на якорь.
+    Возвращает:
+        tuple(ease_cache, B, ease_id_to_idx): словарь топ-N положительных соседей, полная матрица B
+        (с сохранением отрицательных весов антикорреляции) и индекс item_id -> строка/столбец B.
+    """
     if len(u_dedup) == 0 or item_deg_knn is None or not anchor_list:
         return {}, None, {}
 
@@ -726,6 +846,7 @@ def build_ease_for_group(
 
 
 def _extract_csr_cache(mat_csr, anchor_list, item_local_map, item_id_by_local, top_n):
+    """Извлекает из разреженной item-item матрицы топ-N соседей для каждого якоря из anchor_list."""
     cache = {}
     if mat_csr is None:
         return cache
@@ -748,6 +869,7 @@ def _extract_csr_cache(mat_csr, anchor_list, item_local_map, item_id_by_local, t
 
 
 def _normalize_graph_csr(rows, cols, vals, n_i, shrink):
+    """Собирает взвешенный граф (n_i × n_i) в CSR и нормирует рёбра по sqrt(out_w + shrink) * sqrt(in_w + shrink)."""
     mat = csr_matrix((vals, (rows, cols)), shape=(n_i, n_i), dtype=np.float32)
     mat.sum_duplicates()
     shrink_f = np.float32(shrink)
@@ -774,7 +896,16 @@ def build_session_and_conv_graphs(
     anchor_list,
     top_n=PER_ANCHOR_TOP,
 ):
-    """Строит направленный сессионный граф (прямой + обратный) и конверсионный граф view/fav -> msg (24ч)."""
+    """Строит два направленных графа за один проход по хронологическим событиям группы:
+    сессионный (окно 3ч, прямой A->B и обратный B->A) и конверсионный (view/fav -> msg за 24ч).
+
+    Ожидает:
+        u_codes, it_codes, w_raw, age_raw: события группы;
+        user_deg, max_user_items, n_i: степени юзеров и размер группы;
+        item_id_by_local, item_local_map, anchor_list, top_n: маппинги и нужные якоря.
+    Возвращает:
+        tuple(sess_cache, sess_bwd_cache, conv_cache): словари {anchor_id: (top_ids, top_scores)}.
+    """
     if len(u_codes) == 0 or not anchor_list:
         return {}, {}, {}
 
@@ -876,7 +1007,14 @@ def build_session_and_conv_graphs(
 
 
 def build_svd_for_group(mat_csr, dim=SVD_DIM):
-    """Считает компактные L2-нормированные эмбеддинги объявлений через TruncatedSVD по матрице группы."""
+    """Считает компактные L2-нормированные эмбеддинги объявлений через TruncatedSVD по матрице группы.
+
+    Ожидает:
+        mat_csr (csr_matrix): матрица (users × items) группы;
+        dim (int): целевая размерность (по умолчанию 16).
+    Возвращает:
+        np.ndarray[float32] формы (n_i, n_comp) или None, если группа слишком мала.
+    """
     if mat_csr is None:
         return None
     n_u, n_i = mat_csr.shape
@@ -914,6 +1052,20 @@ def build_candidates_for_window(
     future_df=None,
     label="offline",
 ):
+    """Генерирует пул кандидатов и сырые признаки для одного окна запросов, записывая результат в ParquetWriter.
+
+    Ожидает:
+        req_df (DataFrame): запросы [request_id, user_id, anchor_item_id, group_id, (anchor_time_us)];
+        history_path (str): путь к history.parquet;
+        cat_item_ids, cat_group_ids, cat_loc_ids: массивы из load_catalog_lookup();
+        writer (pq.ParquetWriter), schema (pa.Schema): выходной parquet-писатель и его схема;
+        ref_time (int): точка отсчёта для расчёта возрастов фичей;
+        k (int): размер пула кандидатов на запрос;
+        cutoff (int | None): отсечка времени истории (None — вся история для прода);
+        future_df (DataFrame | None): будущие таргеты для разметки и лога Recall@K (None в проде).
+    Возвращает:
+        tuple(written_rows, meta_df, future_df): число записанных строк, метаданные запросов и очищенные таргеты.
+    """
     is_labeled = future_df is not None
     needed_groups = np.unique(req_df["group_id"].to_numpy(dtype=np.int32))
     track_users = np.unique(req_df["user_id"].to_numpy(dtype=np.int64)) if is_labeled else None
@@ -1625,6 +1777,7 @@ def build_candidates_for_window(
 
 
 def run_stage1_train(cat_item_ids, cat_group_ids, cat_loc_ids, max_time):
+    """Прогоняет Stage 1 по всем окнам из TRAIN_SHIFTS и сохраняет train_candidates/requests/targets.parquet."""
     print("\n--- 1. Офлайн-генерация пула (user_hist + RP3beta + EASE^R + Session + smart_pop) ---", flush=True)
     all_req_meta = []
     all_tgt = []
@@ -1684,6 +1837,7 @@ def run_stage1_train(cat_item_ids, cat_group_ids, cat_loc_ids, max_time):
 
 
 def main():
+    """Точка входа для автономного запуска Stage 1 (генерация обучающих и валидационных кандидатов)."""
     cat_item_ids, cat_group_ids, cat_loc_ids = load_catalog_lookup(CATALOG_PATH)
     print(f"Каталог загружен: {len(cat_item_ids):,} активных объявлений", flush=True)
     max_time = get_max_history_time(HISTORY_PATH, PQ_BATCH_SIZE)

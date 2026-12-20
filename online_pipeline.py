@@ -178,7 +178,13 @@ ZSCORE_SPECS = (
 
 
 def group_boundaries(rids):
-    """Возвращает массивы (starts, ends) границ подряд идущих request_id."""
+    """Находит границы (starts, ends) подряд идущих одинаковых request_id.
+
+    Ожидает:
+        rids (np.ndarray): массив request_id, предварительно отсортированный по группам.
+    Возвращает:
+        tuple(starts, ends): индексы начала и конца (не включительно) каждой группы.
+    """
     n = len(rids)
     if n == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
@@ -190,7 +196,15 @@ def group_boundaries(rids):
 
 
 def score_ndcg_at_10(g_items, g_scores, rel, discounts):
-    """Считает (ndcg@10, has_pos_in_pool) для одного запроса."""
+    """Считает NDCG@10 и флаг попадания хотя бы одного таргета в пул для одного запроса.
+
+    Ожидает:
+        g_items (int64[]), g_scores (float[]): кандидаты и предсказанные скоры запроса;
+        rel (set[int]): множество релевантных item_id;
+        discounts (float[]): предрасчитанные 1 / log2(2..11).
+    Возвращает:
+        tuple(ndcg, has_pos_in_pool).
+    """
     has_pos = any(int(it) in rel for it in g_items)
     if len(g_scores) > 10:
         part = np.argpartition(-g_scores, 10)[:10]
@@ -203,7 +217,14 @@ def score_ndcg_at_10(g_items, g_scores, rel, discounts):
 
 
 def _rank_first_1d(arr, ascending=False):
-    """Быстрый 1D ранг (method='first', na_option='bottom'), 1-в-1 с pandas rank."""
+    """Быстрый 1D ранг (method='first', na_option='bottom'), 1-в-1 с pandas Series.rank.
+
+    Ожидает:
+        arr (array-like): одномерный массив значений (допускает NaN);
+        ascending (bool): порядок сортировки (NaN всегда в конце).
+    Возвращает:
+        np.ndarray[float32]: ранги от 1 до len(arr).
+    """
     n = len(arr)
     ranks = np.empty(n, dtype=np.float32)
     if n == 0:
@@ -220,7 +241,13 @@ def _rank_first_1d(arr, ascending=False):
 
 
 def _zscore_1d(arr):
-    """Z-нормировка 1D массива в float64 (ddof=0) — 1-в-1 с pandas."""
+    """Z-нормировка 1D массива в float64 (ddof=0), 1-в-1 с pandas (при std <= 1e-6 возвращает нули).
+
+    Ожидает:
+        arr (array-like): одномерный числовой массив.
+    Возвращает:
+        np.ndarray[float32]: нормированный массив той же длины.
+    """
     a = np.asarray(arr, dtype=np.float64)
     if len(a) == 0:
         return np.empty(0, dtype=np.float32)
@@ -229,7 +256,14 @@ def _zscore_1d(arr):
 
 
 def compute_ranking_metrics(df, score_col, targets_by_req):
-    """Считает честный NDCG@10 (все запросы), hit_pool и условный NDCG@10 в пуле."""
+    """Считает честный NDCG@10 по всем запросам, hit_pool и условный NDCG@10 внутри пула.
+
+    Ожидает:
+        df (DataFrame): отсортированный по request_id пул с колонками [request_id, item_id, score_col];
+        targets_by_req (dict): {request_id_str: set[int]} релевантных item_id.
+    Возвращает:
+        tuple(mean_ndcg_all, hit_pool_rate, cond_ndcg_in_pool).
+    """
     discounts = 1.0 / np.log2(np.arange(2, 12))
     rids = df["request_id"].to_numpy()
     items = df["item_id"].to_numpy(dtype=np.int64)
@@ -257,7 +291,13 @@ def compute_ranking_metrics(df, score_col, targets_by_req):
 
 
 def _compute_elementwise_features(f):
-    """Единый расчёт всех построчных фичей (используется и в add_features, и в онлайне)."""
+    """Заполняет на месте словарь f всеми построчными (не зависящими от соседей в запросе) фичами.
+
+    Ожидает:
+        f (dict[str, np.ndarray[float32]]): все сырые колонки из RAW_CAND_COLS и META_FEATURE_COLS.
+    Возвращает:
+        None (модифицирует словарь f на месте; переиспользуется в add_features и build_single_request_matrix).
+    """
     rp3_comb = (f["rp3_score"] + MULTI_W * f["multi_rp3_score"]).astype(np.float32)
     strong_comb = (f["strong_knn_score"] + MULTI_W * f["strong_multi_knn_score"]).astype(np.float32)
     ease_comb = (f["ease_score"] + MULTI_W * f["multi_ease_score"]).astype(np.float32)
@@ -331,7 +371,14 @@ def _compute_elementwise_features(f):
 
 
 def add_features(df, req_meta_df):
-    """Батчевый расчёт всех признаков (построчные + внутризапросные ранги, доли и z-score)."""
+    """Батчевый расчёт всех признаков (построчные + внутризапросные ранги, доли и z-score).
+
+    Ожидает:
+        df (DataFrame): сырые кандидаты с колонками RAW_CAND_COLS и request_id;
+        req_meta_df (DataFrame): метаданные запросов с колонками META_FEATURE_COLS и request_id.
+    Возвращает:
+        DataFrame: отсортированный по request_id DataFrame со всеми вычисленными фичами из ALL_FEATURE_COLS.
+    """
     meta_clean = req_meta_df[["request_id", *META_FEATURE_COLS]].copy()
     meta_clean["request_id"] = meta_clean["request_id"].astype(str)
     meta_clean = meta_clean.drop_duplicates("request_id", keep="last")
@@ -382,7 +429,14 @@ def add_features(df, req_meta_df):
 
 
 def build_single_request_matrix(cand_cols, meta_dict):
-    """Pure-NumPy сборка матрицы (n_cands, len(FEATURE_COLS)) для одного онлайн-запроса."""
+    """Pure-NumPy сборка матрицы признаков для одного онлайн-запроса (без pandas groupby).
+
+    Ожидает:
+        cand_cols (dict[str, array-like]): словарь колонок RAW_CAND_COLS длины n_cands;
+        meta_dict (dict[str, float]): метаданные одного запроса из META_FEATURE_COLS.
+    Возвращает:
+        np.ndarray[float32]: матрица формы (n_cands, len(FEATURE_COLS)) в точном порядке FEATURE_COLS.
+    """
     n = len(cand_cols["knn_score"])
     if n == 0:
         return np.empty((0, len(FEATURE_COLS)), dtype=np.float32)
@@ -425,6 +479,14 @@ def build_single_request_matrix(cand_cols, meta_dict):
 
 
 def _extract_topk_unique(item_ids, scores, top_k=10):
+    """Отбирает до top_k уникальных item_id по убыванию скора (стабильная сортировка).
+
+    Ожидает:
+        item_ids (int64[]), scores (float32[]): кандидаты и их финальные оценки;
+        top_k (int): максимум рекомендаций в ответе.
+    Возвращает:
+        tuple(top_items[int64], top_scores[float32]).
+    """
     if len(scores) == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float32)
     out_items, out_scores, seen = [], [], set()
@@ -444,6 +506,7 @@ class OnlineRankerService:
     """Лёгкий онлайн-сервис ранжирования: CatBoost + опциональный LightGBM (z-score бленд на CPU, ~1.7 мс/запрос)."""
 
     def __init__(self, model_path=MODEL_PATH, lgbm_path=LGBM_MODEL_PATH, ensemble_cfg_path=ENSEMBLE_CONFIG_PATH, thread_count=THREAD_COUNT):
+        """Загружает CatBoostRanker и (при наличии файла и lightgbm) LightGBM + cb_weight из ensemble_config.json."""
         self.thread_count = int(thread_count)
         self.cb_model = CatBoostRanker()
         self.cb_model.load_model(model_path)
@@ -462,6 +525,7 @@ class OnlineRankerService:
             print(f"Ансамбль загружен: CatBoost ({self.cb_weight:.2f}) + LightGBM ({1.0 - self.cb_weight:.2f})", flush=True)
 
     def _predict_chunks(self, fn, X, chunk_size=500_000):
+        """Универсальный батчевый инференс функции fn по матрице X кусками по chunk_size строк."""
         n = len(X)
         if n == 0:
             return np.empty(0, dtype=np.float32)
@@ -482,7 +546,13 @@ class OnlineRankerService:
         return self._predict_chunks(lambda m: self.lgb_model.predict(m, num_threads=self.thread_count), X, chunk_size)
 
     def rank_single(self, item_ids, cand_cols, meta_dict, top_k=TOP_K):
-        """Онлайн-ранжирование одного запроса (pure NumPy + CatBoost [+ LightGBM])."""
+        """Онлайн-ранжирование одного запроса (pure NumPy + CatBoost [+ LightGBM z-score blend]).
+
+        Ожидает:
+            item_ids (int64[]), cand_cols (dict), meta_dict (dict), top_k (int).
+        Возвращает:
+            tuple(top_items[int64], top_scores[float32]).
+        """
         X = build_single_request_matrix(cand_cols, meta_dict)
         cb_sc = self._predict_cb(X)
         if self.lgb_model is not None and self.cb_weight < 0.999:
@@ -493,7 +563,15 @@ class OnlineRankerService:
         return _extract_topk_unique(item_ids, scores, top_k=top_k)
 
     def rank_batch(self, cands_df, meta_df, requests_path=None, top_k=TOP_K):
-        """Батчевый скоринг снимка с сохранением порядка и полноты всех request_id."""
+        """Батчевый скоринг снимка с сохранением порядка и полноты всех request_id.
+
+        Ожидает:
+            cands_df, meta_df: DataFrame кандидатов и метаданных запросов;
+            requests_path (str | None): путь к исходному requests.parquet (для точного порядка и пустых ответов);
+            top_k (int): число рекомендаций на запрос.
+        Возвращает:
+            tuple(submission_df, scored_df): таблица [request_id, item_ids] и датафрейм с колонкой score.
+        """
         t0 = time.perf_counter()
         if requests_path and os.path.exists(requests_path):
             rid_series = pd.read_parquet(requests_path, columns=["request_id"])["request_id"]
@@ -537,7 +615,11 @@ class OnlineRankerService:
         return out_df, df
 
     def benchmark_single_requests(self, cands_df, meta_df, n_samples=BENCHMARK_SINGLE_N, top_k=TOP_K):
-        """Замер p50/p95/p99 латентности одиночного онлайн-запроса (после прогрева)."""
+        """Прогревает сервис и замеряет mean/p50/p95/p99 латентность одиночного онлайн-запроса (n_samples).
+
+        Возвращает:
+            dict: {'n', 'mean_ms', 'p50_ms', 'p95_ms', 'p99_ms'} (или пустой dict, если данных нет).
+        """
         meta_idx = meta_df.copy()
         meta_idx["request_id"] = meta_idx["request_id"].astype(str)
         meta_lookup = meta_idx.drop_duplicates("request_id", keep="last").set_index("request_id").to_dict("index")
@@ -582,6 +664,7 @@ class OnlineRankerService:
 
 
 def main():
+    """Точка входа: при MODE='val' гоняет проверку и бенчмарк на shift=1, при MODE='prod' формирует answer.csv."""
     svc = OnlineRankerService(MODEL_PATH, thread_count=THREAD_COUNT)
     if MODE == "val":
         print("--- Онлайн-проверка ансамбля на валидационном окне ---")

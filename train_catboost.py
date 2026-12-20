@@ -38,7 +38,16 @@ DAY_US = 24 * 3600 * 1_000_000
 
 
 def subsample_negatives_by_request(df, hard_neg=TRAIN_HARD_NEG_PER_REQ, rand_neg=TRAIN_RAND_NEG_PER_REQ, seed=SEED):
-    """Оставляет все позитивы + hard_neg первых негативов + rand_neg случайных негативов на запрос."""
+    """Уменьшает число негативов внутри каждого запроса, оставляя все позитивы.
+
+    Ожидает:
+        df (DataFrame): отсортированные по request_id кандидаты с колонкой target;
+        hard_neg (int): сколько первых негативов оставить (0 для несмещённого сэмплинга);
+        rand_neg (int): сколько случайных негативов добрать из оставшихся;
+        seed (int): сид генератора случайных чисел.
+    Возвращает:
+        DataFrame: отфильтрованная копия df со сброшенным индексом.
+    """
     if hard_neg <= 0 and rand_neg <= 0:
         return df
 
@@ -61,7 +70,14 @@ def subsample_negatives_by_request(df, hard_neg=TRAIN_HARD_NEG_PER_REQ, rand_neg
 
 
 def iter_request_chunks(df, req_chunk=FEATURE_REQ_CHUNK):
-    """Отдаёт срезы DataFrame полными батчами по request_id (не разрывая группы)."""
+    """Генератор срезов DataFrame полными батчами по request_id (не разрывает группы).
+
+    Ожидает:
+        df (DataFrame): отсортированный по request_id DataFrame;
+        req_chunk (int): максимальное число запросов в одном батче.
+    Отдаёт (yield):
+        DataFrame: очередной срез с целыми группами request_id.
+    """
     starts, _ = group_boundaries(df["request_id"].to_numpy())
     n_reqs, n = len(starts), len(df)
     for rs in range(0, n_reqs, req_chunk):
@@ -70,7 +86,15 @@ def iter_request_chunks(df, req_chunk=FEATURE_REQ_CHUNK):
 
 
 def prepare_window_df(cands_path, cutoff_val, pos_only=True):
-    """Загружает одно окно cutoff_us, сортирует по request_id и при необходимости фильтрует pos_only."""
+    """Загружает одно окно cutoff_us, сортирует по request_id и при необходимости оставляет только запросы с позитивом.
+
+    Ожидает:
+        cands_path (str): путь к train_candidates.parquet;
+        cutoff_val (int): значение фильтра cutoff_us;
+        pos_only (bool): исключать ли запросы без target=1 в пуле.
+    Возвращает:
+        DataFrame | None: подготовленное окно или None, если оно пустое.
+    """
     df = pd.read_parquet(cands_path, filters=[("cutoff_us", "==", cutoff_val)])
     if df.empty:
         return None
@@ -82,8 +106,20 @@ def prepare_window_df(cands_path, cutoff_val, pos_only=True):
 
 
 def load_cutoffs_matrix(cands_path, reqs_meta, cutoffs, pos_only=True, subsample_neg=False, time_decay=None, label="train"):
-    """Собирает единый преаллоцированный массив X_all без двойного копирования от np.concatenate.
-    Используется и в CatBoost, и в LightGBM. Возвращает (X, y, g_ids, group_sizes, w, total_pos)."""
+    """Собирает единый преаллоцированный массив признаков без двойного копирования от np.concatenate.
+
+    Ожидает:
+        cands_path (str): путь к train_candidates.parquet;
+        reqs_meta (DataFrame): таблица метаданных запросов train_requests.parquet;
+        cutoffs (list[int]): список окон cutoff_us для объединения;
+        pos_only (bool): брать только запросы с >=1 позитивом;
+        subsample_neg (bool): применять ли сабсэмплинг негативов ПОСЛЕ расчёта признаков на полном пуле;
+        time_decay (float | None): коэффициент суточного затухания весов (свежее окно = 1.0);
+        label (str): подпись для логов.
+    Возвращает:
+        tuple(X, y, g_ids, group_sizes, w, total_pos): матрицы float32/int32, размеры групп,
+        построчные веса (или None) и общее число позитивов.
+    """
     do_sub = subsample_neg and (TRAIN_HARD_NEG_PER_REQ > 0 or TRAIN_RAND_NEG_PER_REQ > 0)
     max_cutoff = max(cutoffs) if cutoffs else 0
     win_counts, total_rows = [], 0
@@ -162,6 +198,11 @@ def load_cutoffs_matrix(cands_path, reqs_meta, cutoffs, pos_only=True, subsample
 
 
 def _build_cb_pool(cands_path, reqs_meta, cutoffs, subsample_neg=False, time_decay=None, label="train"):
+    """Оборачивает результат load_cutoffs_matrix() в CatBoost Pool и сразу освобождает исходные numpy-буферы.
+
+    Возвращает:
+        tuple(pool, n_rows, n_groups, total_pos).
+    """
     X, y, g_ids, g_sizes, w, total_pos = load_cutoffs_matrix(
         cands_path, reqs_meta, cutoffs, pos_only=True, subsample_neg=subsample_neg, time_decay=time_decay, label=label
     )
@@ -175,7 +216,14 @@ def _build_cb_pool(cands_path, reqs_meta, cutoffs, subsample_neg=False, time_dec
 
 
 def _eval_window_streaming(model, cands_path, reqs_meta, cutoff_val, targets_path):
-    """Стриминговая валидация по чанкам запросов без пика по RAM."""
+    """Стримингово оценивает модель на полном валидационном окне чанками по request_id (без пика RAM).
+
+    Ожидает:
+        model: обученный CatBoostRanker с методом predict(X);
+        cands_path, reqs_meta, cutoff_val, targets_path: пути и отсечка валидационного окна.
+    Возвращает:
+        tuple(ndcg_all, hit_pool_rate, ndcg_in_pool).
+    """
     df = prepare_window_df(cands_path, cutoff_val, pos_only=False)
     if df is None:
         return 0.0, 0.0, 0.0
@@ -220,6 +268,8 @@ def _eval_window_streaming(model, cands_path, reqs_meta, cutoff_val, targets_pat
 
 
 def run_train_catboost():
+    """Обучает CatBoostRanker (YetiRank, GPU), сохраняет catboost_val.cbm и feature_importance.csv,
+    валидирует на shift=1 и при RETRAIN_FULL_FOR_PROD=True дообучает финальный catboost_ranker.cbm на всех окнах."""
     np.random.seed(SEED)
     print(f"\n--- 2. Обучение CatBoostRanker (YetiRank, GPU, {len(FEATURE_COLS)} фичей) ---", flush=True)
     reqs_meta = pd.read_parquet("train_requests.parquet")

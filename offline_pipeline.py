@@ -41,6 +41,7 @@ BUILD_PROD_SNAPSHOT = False   # 3. Сборка prod_candidates_snapshot.parquet
 
 
 def main():
+    """Последовательно запускает выбранные флагами этапы: Stage 1 -> CatBoost -> LightGBM -> prod snapshot."""
     cat_item_ids = cat_group_ids = cat_loc_ids = None
     max_time = None
 

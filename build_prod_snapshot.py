@@ -22,7 +22,14 @@ from stage1_candidates import (
 
 
 def run_build_prod_snapshot(cat_item_ids=None, cat_group_ids=None, cat_loc_ids=None, max_time=None):
-    """Собирает суточный снимок кандидатов по requests.parquet для онлайн-ранжировщика."""
+    """Собирает суточный снимок кандидатов по requests.parquet для онлайн-ранжировщика.
+
+    Ожидает (опционально — иначе загрузит сам):
+        cat_item_ids, cat_group_ids, cat_loc_ids: массивы из load_catalog_lookup();
+        max_time (int | None): максимальное время из history.parquet.
+    Побочный эффект:
+        Записывает prod_candidates_snapshot.parquet и prod_requests_meta.parquet на диск.
+    """
     if cat_item_ids is None or cat_group_ids is None or cat_loc_ids is None:
         cat_item_ids, cat_group_ids, cat_loc_ids = load_catalog_lookup(CATALOG_PATH)
         print(f"Каталог загружен: {len(cat_item_ids):,} активных объявлений", flush=True)
