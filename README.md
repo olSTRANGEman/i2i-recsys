@@ -1,6 +1,8 @@
 # Avito
 Двухэтапная рекомендательная система для предсказания следующих объявлений, по которым пользователь отправит первое сообщение (`first_text_message`), по логу событий (`view`, `favorite`, `first_text_message`) и метаданным каталога (`microcat_id`, `region_id`, `location_id`).
 
+Да, это нейро. Но всё проверял и оно хорошо работает. 
+
 ## Быстрый запуск
 Поместите исходные файлы (`catalog.parquet`, `history.parquet`, `requests.parquet`) в корень проекта и установите зависимости через `uv`:
 
@@ -58,6 +60,7 @@ uv run python online_pipeline.py
   - `CatBoostRanker` (`YetiRank`, GPU, `depth=6`, `lr=0.04`, `border_count=128`)
   - `LightGBM` (`lambdarank`, `ndcg@10`, CPU, `num_leaves=63`, `lr=0.04`, `max_bin=127`)
   - Финальный скор —  бленд внутри каждого `request_id`: `0.30 * z(CatBoost) + 0.70 * z(LightGBM)`.
+  - Также можено было использовать `optuna` для подбора гиперпараметров, но это **очень** долго.
 
 ---
 
