@@ -38,7 +38,7 @@ uv run python online_pipeline.py
 
 Пайплайн разделён на два этапа: отбор пула кандидатов (`Stage 1`, `K=100`) и ранжирование ансамблем GBDT (`Stage 2`, `110` признаков).
 
-### Stage 1 — Генерация кандидатов ([stage1_candidates.py](stage1_candidates.py))
+### Stage 1 — Генерация кандидатов ([stage1_candidates.py](stage1_candidates.py), [stage1_config.py](stage1_config.py), [stage1_data.py](stage1_data.py), [stage1_graphs.py](stage1_graphs.py))
 
 Источники кандидатов (внутри группы, с исключением `anchor_item_id` и уже написанных `user_messaged`):
 1. **История пользователя (`user_hist`, до 50 слотов)** — недавнее избранное (до 35) и просмотры за последние 14 дней (до 25). На классифайдах это главный источник (~59% всех попаданий в пул).
@@ -140,7 +140,10 @@ uv run python online_pipeline.py
 ## 5. Структура репозитория и воспроизводимость
 
 ```text
-├── stage1_candidates.py    # Stage 1: генерация пула кандидатов и графов (до обучения)
+├── stage1_config.py        # Stage 1: гиперпараметры, константы и PyArrow-схемы
+├── stage1_data.py          # Stage 1: загрузка каталога, фильтрация history.parquet и окна
+├── stage1_graphs.py        # Stage 1: дедупликация, статистики, RP3β, EASE^R, Session, Conv, SVD
+├── stage1_candidates.py    # Stage 1: оркестратор генерации пула кандидатов (до обучения)
 ├── train_catboost.py       # Stage 2a: обучение CatBoostRanker (YetiRank, GPU)
 ├── train_lgbm.py           # Stage 2b: обучение LightGBM (LambdaRank) + подбор бленда
 ├── build_prod_snapshot.py  # Пост-тренировочный офлайн-шаг: снимок для requests.parquet
